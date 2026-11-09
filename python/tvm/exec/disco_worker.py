@@ -102,18 +102,20 @@ def _make_callback(device: tvm.runtime.Device) -> Callable[[str, int], Tensor]:
 def main():
     """Main worker function"""
     argc = len(sys.argv)
-    if argc not in (6, 8):
+    if argc not in (6, 8, 9):
         print(
-               "Usage: <worker_id> <num_workers> <num_groups> "
-                "<read_fd> <write_fd> [<ring_in_fd> <ring_out_fd>]")
+            "Usage: <worker_id> <num_workers> <num_groups> "
+            "<read_fd> <write_fd> [<ring_in_fd> <ring_out_fd> [<up_fd>]]"
+        )
         return
     worker_id = int(sys.argv[1])
     num_workers = int(sys.argv[2])
     num_groups = int(sys.argv[3])
 
     ring_out_fd = -1
-    ring_in_fd  = -1
-    has_ring = (argc == 8)
+    ring_in_fd = -1
+    has_ring = argc >= 8
+    up_fd = int(sys.argv[8]) if argc == 9 else -1
 
     if sys.platform == "win32":
         import msvcrt  # pylint: disable=import-outside-toplevel,import-error
@@ -124,11 +126,11 @@ def main():
         reader = int(sys.argv[4])
         writer = int(sys.argv[5])
         if has_ring:
-            ring_in_fd  = int(sys.argv[6])
+            ring_in_fd = int(sys.argv[6])
             ring_out_fd = int(sys.argv[7])
 
     worker_func = get_global_func("runtime.disco.WorkerProcess")
-    worker_func(worker_id, num_workers, num_groups, reader, writer, ring_in_fd, ring_out_fd)
+    worker_func(worker_id, num_workers, num_groups, reader, writer, ring_in_fd, ring_out_fd, up_fd)
 
 
 if __name__ == "__main__":
