@@ -355,12 +355,15 @@ class Session(Object):
             The name of the communication collective library. Currently supported libraries are:
             - nccl
             - rccl
-            - mpi
+            - cpuccl
+            - mpiccl: requires every worker to be its own MPI process, i.e. a SocketSession
+              with ``num_workers_per_node=1`` whose controller and remote nodes are all
+              launched by a single ``mpirun``. Only one such session per mpirun job.
 
         *device_ids : int
             The device IDs to be used by the underlying communication library.
         """
-        assert ccl in ("nccl", "rccl", "cpuccl"), f"Unsupported CCL backend: {ccl}"
+        assert ccl in ("nccl", "rccl", "cpuccl", "mpiccl"), f"Unsupported CCL backend: {ccl}"
         _ffi_api.SessionInitCCL(self, ccl, Shape(device_ids))  # type: ignore # pylint: disable=no-member
         self._clear_ipc_memory_pool()
 

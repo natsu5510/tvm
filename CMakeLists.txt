@@ -47,6 +47,7 @@ tvm_option(USE_OPENCL_ENABLE_HOST_PTR "Enable OpenCL memory object access to hos
 tvm_option(USE_OPENCL_GTEST "Path to OpenCL specific gtest version for runtime cpp tests." /path/to/opencl/gtest)
 tvm_option(USE_VULKAN "Build with Vulkan" OFF)
 tvm_option(USE_CPU_CCL "Build with CPU CCL" OFF)
+tvm_option(USE_MPI_CCL "Build with MPI CCL" OFF)
 
 # Whether to use spirv-tools and SPIRV-Headers from Khronos GitHub or GitLab.
 #
@@ -539,6 +540,16 @@ if(USE_CPU_CCL)
   add_library(tvm_cpu_ccl_objs OBJECT ${_cpu_ccl_srcs})
   target_link_libraries(tvm_cpu_ccl_objs PRIVATE tvm_runtime_extra_defs)
   target_link_libraries(tvm_runtime_extra PRIVATE tvm_cpu_ccl_objs)
+endif()
+
+# MPICCL: disco collectives over MPI; workers must be launched by mpirun.
+if(USE_MPI_CCL)
+  message(STATUS "Build with MPI CCL support...")
+  find_package(MPI REQUIRED COMPONENTS C)
+  tvm_file_glob(GLOB _mpi_ccl_srcs src/runtime/extra/disco/mpiccl/*.cc)
+  add_library(tvm_mpi_ccl_objs OBJECT ${_mpi_ccl_srcs})
+  target_link_libraries(tvm_mpi_ccl_objs PRIVATE tvm_runtime_extra_defs MPI::MPI_C)
+  target_link_libraries(tvm_runtime_extra PRIVATE tvm_mpi_ccl_objs MPI::MPI_C)
 endif()
 
 target_link_libraries(tvm_runtime_extra PUBLIC tvm_runtime)

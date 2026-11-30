@@ -327,3 +327,10 @@ set(USE_OPENCL_EXTN_QCOM OFF)
 # - ON: enable CPU collectives over a pipe ring between disco workers
 # - OFF: disable CPU CCL
 set(USE_CPU_CCL OFF)
+
+# Whether to enable MPI CCL support (disco collectives over MPI):
+# - ON: enable; requires an MPI installation found by CMake's FindMPI
+#       (pass -DMPI_C_COMPILER=/path/to/mpicc to pick a specific one).
+#       Workers must be launched by mpirun, one disco worker per MPI process.
+# - OFF: disable MPI CCL
+set(USE_MPI_CCL OFF)
