@@ -438,7 +438,7 @@ void BroadcastJoinHelper(const Expr& input_tensor, const Var& output_var,
   int in_ndim = input_ty->ndim;
   int out_ndim = out_shape.size();
   TVM_FFI_ICHECK(in_ndim <= out_ndim);
-  arith::Analyzer analyzer;
+  sym::Analyzer analyzer;
   for (int i = 0; i < in_ndim; i++) {
     int out_dim = out_ndim - in_ndim + i;
     if (!analyzer->CanProveEqual(input_shape->values[i], out_shape[out_dim])) {
