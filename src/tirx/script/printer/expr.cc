@@ -18,7 +18,9 @@
  */
 #include <tvm/ir/prim/builtin.h>
 #include <tvm/te/operation.h>
+#include <tvm/tirx/attrs.h>
 #include <tvm/tirx/builtin.h>
+#include <tvm/tirx/type.h>
 
 #include "./utils.h"
 
@@ -72,7 +74,7 @@ ExprDoc PrintVarCreation(const tirx::Var& var, const AccessPath& var_p, const IR
                           kwargs_keys, kwargs_values);
         }
       }
-    } else if (ptr_type->element_type->IsInstance<TensorMapTypeNode>()) {
+    } else if (ptr_type->element_type->IsInstance<tirx::TensorMapTypeNode>()) {
       rhs = TIR(d, "TensorMap")->Call({}, {}, {});
     }
   } else {
@@ -151,6 +153,17 @@ TVM_FFI_STATIC_INIT_BLOCK() {
 }
 
 TVM_FFI_STATIC_INIT_BLOCK() {
+  IRDocsifier::vtable().set_dispatch<prim::BitwiseNot>(
+      "", [](prim::BitwiseNot node, AccessPath p, IRDocsifier d) -> Doc {
+        ExprDoc a = d->AsDoc<ExprDoc>(node->a, p->Attr("a"));
+        if (a->IsInstance<LiteralDocNode>()) {
+          return TIR(d, "BitwiseNot")->Call({a});
+        }
+        return OperationDoc(OperationDocNode::Kind::kInvert, {a});
+      });
+}
+
+TVM_FFI_STATIC_INIT_BLOCK() {
   IRDocsifier::vtable().set_dispatch<prim::Not>(
       "", [](prim::Not node, AccessPath p, IRDocsifier d) -> Doc {
         ExprDoc a = d->AsDoc<ExprDoc>(node->a, p->Attr("a"));
@@ -162,8 +175,8 @@ TVM_FFI_STATIC_INIT_BLOCK() {
 }
 
 TVM_FFI_STATIC_INIT_BLOCK() {
-  IRDocsifier::vtable().set_dispatch<prim::StringImm>(
-      "", [](prim::StringImm s, AccessPath p, IRDocsifier d) -> Doc {
+  IRDocsifier::vtable().set_dispatch<StringImm>(
+      "", [](StringImm s, AccessPath p, IRDocsifier d) -> Doc {
         if (HasMultipleLines(s->value)) {
           return d->AddMetadata(s);
         } else {
@@ -259,7 +272,7 @@ TVM_FFI_STATIC_INIT_BLOCK() {
       });
 }
 
-LambdaDoc PrintIndexMap(const ffi::ObjectRef& map, const ffi::Array<tirx::PrimVar>& vs,
+LambdaDoc PrintIndexMap(const ffi::ObjectRef& map, const ffi::Array<PrimVar>& vs,
                         const AccessPath& vs_p, const ffi::Array<PrimExpr>& es,
                         const AccessPath& es_p, const IRDocsifier& d) {
   With<TIRFrame> f(d, map);
@@ -348,17 +361,57 @@ Doc PrintTIRCall(Call call, AccessPath call_p, IRDocsifier d) {
                                 "types, but got "
                              << call->ty;
   };
-  if (call->attrs.defined()) {
+  auto get_call_return_type_doc = [&]() -> ExprDoc {
+    if (call->ty.IsMissing()) {
+      return IdDoc("tvm")->Attr("ir")->Attr("Type")->Attr("missing")->Call({});
+    }
+    if (call_prim_type || call->ty.as<PointerTypeNode>()) {
+      return get_call_type_doc(call_p->Attr("ty"));
+    }
+    // Annotation spellings such as None for an empty tuple are not type values.
+    return d->AddMetadata(call->ty);
+  };
+  const auto* call_op = call->op.as<OpNode>();
+  const auto* dict_attrs = call->attrs.as<DictAttrsNode>();
+  bool has_cuda_lazy_args = call_op && call_op->name == "tirx.cuda.func_call" && dict_attrs &&
+                            dict_attrs->dict.size() == 1 && dict_attrs->dict.count("lazy_args");
+  if (call->attrs.defined() && !has_cuda_lazy_args) {
     ffi::Array<ExprDoc> call_args;
     int n_args = call->args.size();
     call_args.reserve(n_args);
     for (int i = 0; i < n_args; ++i) {
       call_args.push_back(d->AsDoc<ExprDoc>(call->args[i], call_p->Attr("args")->ArrayItem(i)));
     }
+    if (call->op.same_as(tirx::builtin::tensormap_encode_tiled())) {
+      const auto* attrs = call->attrs.as<tirx::TensorMapEncodeTiledAttr>();
+      TVM_FFI_ICHECK(attrs);
+      auto attr_p = call_p->Attr("attrs");
+      return TIR(d, "tensormap_encode_tiled")
+          ->Call(call_args,
+                 {"descriptor_dtype", "rank", "interleave", "swizzle", "l2_promotion", "oob_fill",
+                  "force_cu_dtype"},
+                 {LiteralDoc::Str(ffi::DLDataTypeToString(attrs->descriptor_dtype),
+                                  attr_p->Attr("descriptor_dtype")),
+                  LiteralDoc::Int(attrs->rank, attr_p->Attr("rank")),
+                  LiteralDoc::Int(attrs->interleave, attr_p->Attr("interleave")),
+                  LiteralDoc::Int(attrs->swizzle, attr_p->Attr("swizzle")),
+                  LiteralDoc::Int(attrs->l2_promotion, attr_p->Attr("l2_promotion")),
+                  LiteralDoc::Int(attrs->oob_fill, attr_p->Attr("oob_fill")),
+                  LiteralDoc::Int(attrs->force_cu_dtype, attr_p->Attr("force_cu_dtype"))});
+    }
+    if (call->op.same_as(tirx::builtin::call_ffi_kernel())) {
+      const auto* attrs = call->attrs.as<tirx::CallFFIKernelAttr>();
+      TVM_FFI_ICHECK(attrs);
+      return TIR(d, "call_ffi_kernel")
+          ->Call(call_args, {"launch_params", "ret_ty"},
+                 {d->AsDoc<ExprDoc>(attrs->launch_params,
+                                    call_p->Attr("attrs")->Attr("launch_params")),
+                  get_call_return_type_doc()});
+    }
     ExprDoc op_doc = call->op.as<Op>()
                          ? LiteralDoc::Str(call->op.as<Op>().value()->name, call_p->Attr("op"))
                          : d->AsDoc<ExprDoc>(call->op, call_p->Attr("op"));
-    ExprDoc ret_ty_doc = get_call_type_doc(call_p->Attr("ty"));
+    ExprDoc ret_ty_doc = get_call_return_type_doc();
     return TIR(d, "Call")->Call(
         {op_doc, ListDoc(call_args)}, {"attrs", "ret_ty"},
         {d->AsDoc<ExprDoc>(call->attrs, call_p->Attr("attrs")), ret_ty_doc});
@@ -381,7 +434,7 @@ Doc PrintTIRCall(Call call, AccessPath call_p, IRDocsifier d) {
     }
     if (name == "call_llvm_pure_intrin" || name == "call_llvm_intrin") {
       int n_args = call->args.size();
-      int64_t id = call->args[0].as<IntImmNode>()->value;
+      int64_t id = static_cast<int64_t>(call->args[0].as<IntImmNode>()->value);
       auto f_llvm_lookup_intrinsic_name =
           tvm::ffi::Function::GetGlobal("target.llvm_get_intrinsic_name");
 
@@ -418,11 +471,21 @@ Doc PrintTIRCall(Call call, AccessPath call_p, IRDocsifier d) {
       // storing multiline source code in metadata (which can't be reparsed).
       ffi::Array<ffi::String> kw_keys;
       ffi::Array<ExprDoc> kw_vals;
-      const auto* src_str = call->args[n_args - 1].as<prim::StringImmNode>();
+      const auto* src_str = call->args[n_args - 1].as<StringImmNode>();
       TVM_FFI_ICHECK(src_str) << "cuda_func_call: last arg (source_code) must be StringImm";
       ExprDoc src = LiteralDoc::Str(src_str->value, call_p->Attr("args")->ArrayItem(n_args - 1));
       kw_keys.push_back("source_code");
       kw_vals.push_back(src);
+      if (has_cuda_lazy_args) {
+        ffi::Array<ExprDoc> lazy_args;
+        auto indices_p = call_p->Attr("attrs")->Attr("__dict__")->MapItem("lazy_args");
+        int i = 0;
+        for (int64_t index : dict_attrs->dict.at("lazy_args").cast<ffi::Array<int64_t>>()) {
+          lazy_args.push_back(LiteralDoc::Int(index, indices_p->ArrayItem(i++)));
+        }
+        kw_keys.push_back("lazy_args");
+        kw_vals.push_back(TupleDoc(lazy_args));
+      }
       // If non-void return type, print return_type keyword.
       if (!call_prim_type || !call_prim_type.value().IsVoid()) {
         kw_keys.push_back("return_type");
@@ -518,6 +581,15 @@ TVM_FFI_STATIC_INIT_BLOCK() {
                                            kFloorDiv);
   TVM_SCRIPT_PRINTER_DEF_BINARY_WITH_SUGAR(FloorMod, prim::FloorModNode, floormod, "FloorMod",
                                            kMod);
+  TVM_SCRIPT_PRINTER_DEF_BINARY_WITH_SUGAR(LShift, prim::LShiftNode, left_shift, "LShift", kLShift);
+  TVM_SCRIPT_PRINTER_DEF_BINARY_WITH_SUGAR(RShift, prim::RShiftNode, right_shift, "RShift",
+                                           kRShift);
+  TVM_SCRIPT_PRINTER_DEF_BINARY_WITH_SUGAR(BitwiseAnd, prim::BitwiseAndNode, bitwise_and,
+                                           "BitwiseAnd", kBitAnd);
+  TVM_SCRIPT_PRINTER_DEF_BINARY_WITH_SUGAR(BitwiseOr, prim::BitwiseOrNode, bitwise_or, "BitwiseOr",
+                                           kBitOr);
+  TVM_SCRIPT_PRINTER_DEF_BINARY_WITH_SUGAR(BitwiseXor, prim::BitwiseXorNode, bitwise_xor,
+                                           "BitwiseXor", kBitXor);
   TVM_SCRIPT_PRINTER_DEF_BINARY_WITH_SUGAR(LT, prim::LTNode, less, "LT", kLt);
   TVM_SCRIPT_PRINTER_DEF_BINARY_WITH_SUGAR(LE, prim::LENode, less_equal, "LE", kLtE);
   TVM_SCRIPT_PRINTER_DEF_BINARY_WITH_SUGAR(EQ, prim::EQNode, equal, "EQ", kEq);
@@ -536,7 +608,7 @@ TVM_FFI_STATIC_INIT_BLOCK() {
 #undef TVM_SCRIPT_PRINTER_DEF_BINARY
 
 TVM_SCRIPT_REPR(tirx::IterVarNode, ReprPrintTIR);
-TVM_SCRIPT_REPR(prim::StringImmNode, ReprPrintTIR);
+TVM_SCRIPT_REPR(StringImmNode, ReprPrintTIR);
 TVM_SCRIPT_REPR(prim::CastNode, ReprPrintTIR);
 TVM_SCRIPT_REPR(prim::AddNode, ReprPrintTIR);
 TVM_SCRIPT_REPR(prim::SubNode, ReprPrintTIR);
@@ -545,6 +617,12 @@ TVM_SCRIPT_REPR(prim::DivNode, ReprPrintTIR);
 TVM_SCRIPT_REPR(prim::ModNode, ReprPrintTIR);
 TVM_SCRIPT_REPR(prim::FloorDivNode, ReprPrintTIR);
 TVM_SCRIPT_REPR(prim::FloorModNode, ReprPrintTIR);
+TVM_SCRIPT_REPR(prim::LShiftNode, ReprPrintTIR);
+TVM_SCRIPT_REPR(prim::RShiftNode, ReprPrintTIR);
+TVM_SCRIPT_REPR(prim::BitwiseAndNode, ReprPrintTIR);
+TVM_SCRIPT_REPR(prim::BitwiseOrNode, ReprPrintTIR);
+TVM_SCRIPT_REPR(prim::BitwiseXorNode, ReprPrintTIR);
+TVM_SCRIPT_REPR(prim::BitwiseNotNode, ReprPrintTIR);
 TVM_SCRIPT_REPR(prim::MinNode, ReprPrintTIR);
 TVM_SCRIPT_REPR(prim::MaxNode, ReprPrintTIR);
 TVM_SCRIPT_REPR(prim::LTNode, ReprPrintTIR);

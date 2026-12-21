@@ -22,7 +22,7 @@ import tvm_ffi
 import tvm
 import tvm.script
 import tvm.testing
-from tvm.ir import PointerType, PrimType, assert_structural_equal
+from tvm.ir import PointerType, PrimType, TensorRegion, assert_structural_equal
 from tvm.script import ir as I
 from tvm.script import tirx as T
 from tvm.script.tirx import tile as Tx
@@ -619,23 +619,6 @@ def test_roundtrip_alloc_under_any_scope():
     assert_structural_equal(test, from_source(code))
 
 
-def test_roundtrip_compose_op():
-    # fmt: off
-    @T.prim_func
-    def test():
-        T.device_entry()
-        A = T.alloc_buffer([10], "float32", scope="trn.sbuf")
-        B = T.alloc_buffer([10], "float32", scope="trn.sbuf")
-        C = T.alloc_buffer([10], "float32", scope="trn.sbuf")
-        with Tx.compose_op():
-            Tx.add(B, A, T.float32(1))
-            Tx.add(C, B, T.float32(1))
-        # fmt: on
-    code = test.script()
-    assert from_source(code).script() == code
-    assert_structural_equal(test, from_source(code))
-
-
 def test_roundtrip_op_call_workspace():
     # fmt: off
     @T.prim_func
@@ -651,25 +634,6 @@ def test_roundtrip_op_call_workspace():
     assert_structural_equal(test, from_source(code))
 
 
-def test_roundtrip_compose_op_call_workspace():
-    # fmt: off
-    @T.prim_func
-    def test():
-        T.device_entry()
-        A = T.alloc_buffer([10], "float32", scope="trn.sbuf")
-        B = T.alloc_buffer([10], "float32", scope="trn.sbuf")
-        C = T.alloc_buffer([10], "float32", scope="trn.sbuf")
-        psum = T.alloc_buffer([10], "float32", scope="trn.psum")
-        intermediate = T.alloc_buffer([10], "float32", scope="trn.sbuf")
-        with Tx.compose_op(workspace={"intermediate": intermediate}):
-            Tx.add(B, A, T.float32(1))
-            Tx.add(C, B, T.float32(1), workspace={"psum": psum})
-        # fmt: on
-    code = test.script()
-    assert from_source(code).script() == code
-    assert_structural_equal(test, from_source(code))
-
-
 def test_roundtrip_op_call_config():
     # fmt: off
     @T.prim_func
@@ -678,24 +642,6 @@ def test_roundtrip_op_call_config():
         B = T.match_buffer(B_ptr, [10], "float32", scope="global")
         T.device_entry()
         Tx.add(B, A, T.float32(1), schedule="A")
-        # fmt: on
-    code = test.script()
-    assert from_source(code).script() == code
-    assert_structural_equal(test, from_source(code))
-
-
-def test_roundtrip_compose_op_call_config():
-    # fmt: off
-    @T.prim_func
-    def test():
-        T.device_entry()
-        A = T.alloc_buffer([10], "float32", scope="trn.sbuf")
-        B = T.alloc_buffer([10], "float32", scope="trn.sbuf")
-        C = T.alloc_buffer([10], "float32", scope="trn.sbuf")
-        psum = T.alloc_buffer([10], "float32", scope="trn.psum")
-        with Tx.compose_op( schedule="A"):
-            Tx.add(B, A, T.float32(1))
-            Tx.add(C, B, T.float32(1), workspace={"psum": psum})
         # fmt: on
     code = test.script()
     assert from_source(code).script() == code
@@ -1903,7 +1849,7 @@ def test_buffer_sub_multi_iter_dim_ir():
     bufs = _collect_buffers(func)
     a_buf, b_buf = bufs["A"], bufs["B"]
     # 5 -> (5 // 4, 5 % 4) = (1, 1) -> 1 * 1024 + 1 * 64
-    assert int(tvm.arith.Analyzer().simplify(b_buf.elem_offset - a_buf.elem_offset)) == 1088
+    assert int(tvm.sym.Analyzer().simplify(b_buf.elem_offset - a_buf.elem_offset)) == 1088
     assert [int(s) for s in b_buf.shape] == [16]
     assert_structural_equal(b_buf.layout, tvm.tirx.layout.TileLayout(T.S[(16,) : (1,)]))
 
@@ -1941,11 +1887,11 @@ def test_buffer_sub_ir():
     a_buf, b_buf, c_buf = bufs["A"], bufs["B"], bufs["C"]
     # sub[1, 2:6]: drop dim 0 at 1 (1 * 256) then narrow dim 1 to [2, 6) (2 * 16)
     assert [int(s) for s in b_buf.shape] == [4, 16]
-    assert int(tvm.arith.Analyzer().simplify(b_buf.elem_offset - a_buf.elem_offset)) == 288
+    assert int(tvm.sym.Analyzer().simplify(b_buf.elem_offset - a_buf.elem_offset)) == 288
     assert_structural_equal(b_buf.layout, tvm.tirx.layout.TileLayout(T.S[(4, 16) : (16, 1)]))
     # sub[:, 1::2]: keep dim 0, split dim 1 into (4, 2) and fix the remainder at 1
     assert [int(s) for s in c_buf.shape] == [4, 4, 16]
-    assert int(tvm.arith.Analyzer().simplify(c_buf.elem_offset - a_buf.elem_offset)) == 16
+    assert int(tvm.sym.Analyzer().simplify(c_buf.elem_offset - a_buf.elem_offset)) == 16
     assert_structural_equal(
         c_buf.layout, tvm.tirx.layout.TileLayout(T.S[(4, 4, 16) : (256, 32, 1)])
     )
@@ -1993,14 +1939,14 @@ def test_buffer_sub_swizzle_commutation():
     placements must be address-equivalent to the parent layout."""
 
     def addr(buf, base, *coords):
-        analyzer = tvm.arith.Analyzer()
+        analyzer = tvm.sym.Analyzer()
         if len(coords) == 1:
             rel = buf.layout.apply(coords[0])["m"]
         else:
             rel = buf.layout.apply(*coords, shape=[int(s) for s in buf.shape])["m"]
         return int(analyzer.simplify((buf.elem_offset - base) + rel))
 
-    analyzer = tvm.arith.Analyzer()
+    analyzer = tvm.sym.Analyzer()
     compose = T.ComposeLayout(
         3, 3, 3, T.TileLayout(T.S[(4, 1024) : (1024, 1)])
     )  # period = 2^(3+3+3) = 512 elements
@@ -2191,8 +2137,6 @@ def test_buffer_chunk_ir():
     into n equal chunks. chunk(spec)[picks] is the exact same BufferRegion as
     the hand-written a*k:(a+1)*k slice — no reshape, no extra dim."""
 
-    from tvm.tirx.stmt import BufferRegion
-
     compose = T.ComposeLayout(3, 3, 3, T.TileLayout(T.S[(4, 512) : (512, 1)]))
     A = tvm.tirx.decl_buffer(
         (4, 8, 16), "float16", layout=tvm.tirx.layout.TileLayout(T.S[(4, 8, 16) : (128, 16, 1)])
@@ -2202,7 +2146,7 @@ def test_buffer_chunk_ir():
     # chunk((None, None, 2))[:, :, 1] narrows dim 2 (extent 16) to chunk 1 of 2
     # → [8:16] (k = 16 // 2 = 8); rank preserved, dims 0/1 pass through as ':'.
     reg = A.chunk((None, None, 2))[:, :, 1]
-    assert isinstance(reg, BufferRegion)
+    assert isinstance(reg, TensorRegion)
     assert len(reg.region) == 3  # rank-preserving: no extra extent-1 chunk dim
     assert (int(reg.region[2].min), int(reg.region[2].extent)) == (8, 8)
     assert_structural_equal(reg, A[:, :, 8:16])
@@ -2265,12 +2209,11 @@ def test_buffer_view_dtype_ir():
 
 def test_buffer_slice_region():
     """Verify A[slice] returns BufferRegion (not DeclBuffer)."""
-    from tvm.tirx.stmt import BufferRegion
 
     buf = tvm.tirx.decl_buffer((128, 64), "float16")
     br = buf[32:64, 0:32]
-    assert isinstance(br, BufferRegion)
-    assert br.buffer.same_as(buf)
+    assert isinstance(br, TensorRegion)
+    assert br.source.same_as(buf)
     assert int(br.region[0].extent) == 32
     assert int(br.region[1].extent) == 32
 
@@ -2278,11 +2221,11 @@ def test_buffer_slice_region():
     assert isinstance(load, tvm.ir.TensorLoad)
 
     partial = buf[1]
-    assert isinstance(partial, BufferRegion)
+    assert isinstance(partial, TensorRegion)
 
     narrowed = br[4:12, 2:10]
-    assert isinstance(narrowed, BufferRegion)
-    assert narrowed.buffer.same_as(buf)
+    assert isinstance(narrowed, TensorRegion)
+    assert narrowed.source.same_as(buf)
     assert [(int(dim.min), int(dim.extent)) for dim in narrowed.region] == [
         (36, 8),
         (2, 8),
@@ -2294,7 +2237,7 @@ def test_buffer_slice_region():
     assert [int(index) for index in chained_load.indices] == [35, 4]
 
     point_then_region = br[3]
-    assert isinstance(point_then_region, BufferRegion)
+    assert isinstance(point_then_region, TensorRegion)
     assert [(int(dim.min), int(dim.extent)) for dim in point_then_region.region] == [
         (35, 1),
         (0, 32),
@@ -2763,6 +2706,27 @@ def test_roundtrip_cuda_func_call_source_code():
         desc = T.alloc_local((1,), "uint64")
         T.cuda.func_call("my_func", T.address_of(desc[0]), source_code="\n__device__ void my_func(uint64_t* p) {\n    *p = 42;\n}\n")  # noqa: E501
         # fmt: on
+
+    code = func.script()
+    assert from_source(code).script() == code
+    assert_structural_equal(func, from_source(code))
+
+
+def test_roundtrip_cuda_func_call_lazy_args():
+    """Preserve lazy argument positions, embedded source, and the return type."""
+    source = "\n#define choose_values(first, second) ((first) + (second))\n"
+
+    @T.prim_func
+    def func(A: T.Buffer((2,), "int32")):
+        T.device_entry()
+        A[0] = T.cuda.func_call(
+            "choose_values",
+            T.if_then_else(A[0] > 0, A[0], A[1]),
+            T.if_then_else(A[1] > 0, A[1], A[0]),
+            source_code=source,
+            return_type="int32",
+            lazy_args=(0, 1),
+        )
 
     code = func.script()
     assert from_source(code).script() == code

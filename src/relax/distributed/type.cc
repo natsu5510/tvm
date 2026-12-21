@@ -66,12 +66,15 @@ TVMFFIAny DTensorTypeMaybeInplaceMutate(ffi::StructuralMutatorObj* mutator,
                                         ffi::AnyView value) noexcept {
   DTensorTypeNode* self = const_cast<DTensorTypeNode*>(
       ffi::details::AnyUnsafe::RawObjectPtrFromAnyViewAfterCheck<const DTensorTypeNode>(value));
-  TVM_FFI_S_MUTATE_ASSIGN_OR_RETURN(ffi::UnchangedOr<DeviceMesh>, mapped_device_mesh,
-                                    mutator->MaybeInplaceMutateIfUniqueExpected(self->device_mesh));
-  TVM_FFI_S_MUTATE_ASSIGN_OR_RETURN(ffi::UnchangedOr<Placement>, mapped_placement,
-                                    mutator->MaybeInplaceMutateIfUniqueExpected(self->placement));
-  TVM_FFI_S_MUTATE_ASSIGN_OR_RETURN(ffi::UnchangedOr<TensorType>, mapped_tensor_ty,
-                                    mutator->MaybeInplaceMutateIfUniqueExpected(self->tensor_ty));
+  TVM_FFI_S_MUTATE_ASSIGN_OR_RETURN(
+      ffi::UnchangedOr<DeviceMesh>, mapped_device_mesh,
+      mutator->MutateExpected(self->device_mesh, ffi::InplaceMode::kAllow));
+  TVM_FFI_S_MUTATE_ASSIGN_OR_RETURN(
+      ffi::UnchangedOr<Placement>, mapped_placement,
+      mutator->MutateExpected(self->placement, ffi::InplaceMode::kAllow));
+  TVM_FFI_S_MUTATE_ASSIGN_OR_RETURN(
+      ffi::UnchangedOr<TensorType>, mapped_tensor_ty,
+      mutator->MutateExpected(self->tensor_ty, ffi::InplaceMode::kAllow));
   if (!mapped_device_mesh.UnchangedOrSameAs(self->device_mesh)) {
     self->device_mesh = std::move(mapped_device_mesh).ValueUnchecked();
   }
@@ -87,15 +90,8 @@ TVMFFIAny DTensorTypeMaybeInplaceMutate(ffi::StructuralMutatorObj* mutator,
 }  // namespace
 
 TVM_FFI_STATIC_INIT_BLOCK() {
-  namespace refl = tvm::ffi::reflection;
-  DTensorTypeNode::RegisterReflection();
   PlacementNode::RegisterReflection();
   PlacementSpecNode::RegisterReflection();
-  refl::TypeAttrDef<DTensorTypeNode>()
-      .attr(refl::type_attr::kStructuralVisit, reinterpret_cast<void*>(&DTensorTypeVisit))
-      .attr(refl::type_attr::kStructuralMutate, reinterpret_cast<void*>(&DTensorTypeMutate))
-      .attr(refl::type_attr::kStructuralMaybeInplaceMutate,
-            reinterpret_cast<void*>(&DTensorTypeMaybeInplaceMutate));
 }
 
 PlacementSpec PlacementSpec::Sharding(int axis) {
@@ -199,6 +195,16 @@ DTensorType::DTensorType(TensorType tensor_ty, DeviceMesh device_mesh, Placement
       std::move(tensor_ty), std::move(device_mesh), std::move(placement));
   n->span = span;
   data_ = std::move(n);
+}
+
+TVM_FFI_STATIC_INIT_BLOCK() {
+  namespace refl = tvm::ffi::reflection;
+  DTensorTypeNode::RegisterReflection();
+  refl::TypeAttrDef<DTensorTypeNode>()
+      .attr(refl::type_attr::kStructuralVisit, reinterpret_cast<void*>(&DTensorTypeVisit))
+      .attr(refl::type_attr::kStructuralMutate, reinterpret_cast<void*>(&DTensorTypeMutate))
+      .attr(refl::type_attr::kStructuralMaybeInplaceMutate,
+            reinterpret_cast<void*>(&DTensorTypeMaybeInplaceMutate));
 }
 
 TVM_FFI_STATIC_INIT_BLOCK() {

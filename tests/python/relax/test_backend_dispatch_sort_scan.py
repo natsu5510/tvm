@@ -411,14 +411,83 @@ def test_dispatch_topk_gpu():
     assert_structural_equal(mod, expected_mod)
 
 
+@pytest.mark.gpu
+@pytest.mark.parametrize("size", [300, 600])
+def test_dispatch_sort_cuda_large_batch(size):
+    target = "cuda"
+    if not tvm.testing.device_enabled(target):
+        pytest.skip(f"{target} not enabled")
+
+    @I.ir_module
+    class Module:
+        @R.function
+        def main(x: R.Tensor(("m", "n"), "float32")):
+            with R.dataflow():
+                gv = R.sort(x, axis=-1, descending=False)
+                R.output(gv)
+            return gv
+
+    batch = 65600  # > CUDA's 65535 gridDim.y/z limit
+    np_data = np.random.uniform(size=(batch, size)).astype("float32")
+    np_sorted = np.sort(np_data, axis=-1)
+
+    with tvm.target.Target(target):
+        mod = DispatchSortScan()(Module)
+        ex = tvm.compile(mod, target)
+
+    def run_and_check():
+        dev = tvm.device_from_target(target)
+        vm = tvm.relax.VirtualMachine(ex, dev)
+        tvm_data = tvm.runtime.tensor(np_data, dev)
+        sorted_data = vm["main"](tvm_data)
+        tvm.testing.assert_allclose(sorted_data.numpy(), np_sorted)
+
+    tvm.testing.run_with_gpu_lock(run_and_check)
+
+
+@pytest.mark.gpu
+def test_dispatch_topk_cuda_large_batch():
+    target = "cuda"
+    if not tvm.testing.device_enabled(target):
+        pytest.skip(f"{target} not enabled")
+
+    @I.ir_module
+    class Module:
+        @R.function
+        def main(x: R.Tensor(("m", "n"), "float32")):
+            with R.dataflow():
+                gv = R.topk(x, k=1, axis=-1, ret_type="values", largest=True)
+                R.output(gv)
+            return gv
+
+    batch, size = 65600, 300
+    np_data = np.random.uniform(size=(batch, size)).astype("float32")
+    np_values = np.sort(np_data, axis=-1)[:, -1:]
+
+    with tvm.target.Target(target):
+        mod = DispatchSortScan()(Module)
+        ex = tvm.compile(mod, target)
+
+    def run_and_check():
+        dev = tvm.device_from_target(target)
+        vm = tvm.relax.VirtualMachine(ex, dev)
+        tvm_data = tvm.runtime.tensor(np_data, dev)
+        values = vm["main"](tvm_data)
+        tvm.testing.assert_allclose(values.numpy(), np_values)
+
+    tvm.testing.run_with_gpu_lock(run_and_check)
+
+
 @pytest.mark.parametrize(
     "target",
     [
         pytest.param("cuda", marks=pytest.mark.gpu),
+        pytest.param("metal", marks=pytest.mark.gpu),
         pytest.param({"kind": "vulkan", "supports_int64": True}, marks=pytest.mark.gpu),
     ],
 )
-def test_dispatch_cumsum_gpu(target):
+@pytest.mark.parametrize("index_bits", [None, 32, 64])
+def test_dispatch_cumsum_gpu(target, index_bits):
     """Test cumsum kernel dispatch and numerical correctness"""
     if not tvm.testing.device_enabled(target):
         pytest.skip(f"{target} not enabled")
@@ -436,7 +505,9 @@ def test_dispatch_cumsum_gpu(target):
     np_data = np.random.randint(0, 10, size).astype("int32")
     np_cumsum = np.cumsum(np_data, axis=-1)
     with tvm.target.Target(target):
-        mod = DispatchSortScan()(Module)
+        mod = DispatchSortScan(index_bits=index_bits)(Module)
+        if index_bits == 32:
+            mod = tirx.transform.ForceNarrowIndexToInt32()(mod)
         ex = tvm.compile(mod, target)
 
     def run_and_check():
@@ -447,6 +518,44 @@ def test_dispatch_cumsum_gpu(target):
         tvm.testing.assert_allclose(cumsum.numpy(), np_cumsum)
 
     tvm.testing.run_with_gpu_lock(run_and_check)
+
+
+@pytest.mark.parametrize("target_kind", ["metal", "webgpu", "cuda"])
+@pytest.mark.parametrize("index_bits", [None, 32, 64])
+def test_dispatch_cumsum_index_width(target_kind, index_bits):
+    """Respect the caller's index budget without restricting Metal's default."""
+    from tvm.relax.backend.gpu_generic import gpu_2d_continuous_cumsum
+
+    @I.ir_module
+    class Module:
+        @R.function
+        def main(x: R.Tensor(("m", "n"), "float32")):
+            gv = R.cumsum(x, axis=-1)
+            return gv
+
+    with tvm.target.Target(target_kind, host="llvm"):
+        if target_kind == "webgpu" and index_bits == 64:
+            with pytest.raises(ValueError, match="WebGPU scan kernels require index_bits=32"):
+                DispatchSortScan(index_bits=index_bits)(Module)
+            return
+        mod = DispatchSortScan(index_bits=index_bits)(Module)
+
+    expected_bits = (
+        index_bits if index_bits is not None else (32 if target_kind == "webgpu" else 64)
+    )
+    expected = gpu_2d_continuous_cumsum(
+        in_dtype="float32", out_dtype="float32", index_bits=expected_bits
+    )
+    assert_structural_equal(mod["gpu_2d_continuous_cumsum"], expected)
+    if expected_bits == 32:
+        # This previously failed on Metal with a 2**35 IntImm.
+        tirx.transform.ForceNarrowIndexToInt32()(mod)
+
+
+@pytest.mark.parametrize("index_bits", [0, 16, 128])
+def test_dispatch_cumsum_invalid_index_width(index_bits):
+    with pytest.raises(ValueError, match="index_bits must be either 32 or 64"):
+        DispatchSortScan(index_bits=index_bits)
 
 
 @pytest.mark.gpu
@@ -500,7 +609,7 @@ def test_dispatch_cumsum_webgpu_axes_and_dtypes(
 ):
     """WebGPU dispatch collapses arbitrary-rank scans to the appropriate kernel."""
 
-    vdevice = tvm.ir.VDevice("webgpu", 0)
+    vdevice = tvm.relax.VDevice("webgpu", 0)
     x = relax.Var("x", relax.TensorType(shape, in_dtype, vdevice=vdevice))
     bb = relax.BlockBuilder()
     with bb.function("main", (x,)):
