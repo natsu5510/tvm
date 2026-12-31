@@ -77,9 +77,6 @@ class SocketSessionTester:
             except Exception as exc:  # pylint: disable=broad-except
                 server_exc.append(exc)
 
-        thread = threading.Thread(target=start_server)
-        thread.start()
-
         cmd = "tvm.exec.disco_remote_socket_session"
         for _i in range(num_nodes - 1):
             self.remote_nodes.append(
@@ -97,6 +94,8 @@ class SocketSessionTester:
                 )
             )
 
+        thread = threading.Thread(target=start_server)
+        thread.start()
         thread.join()
         if server_exc:
             raise server_exc[0]
